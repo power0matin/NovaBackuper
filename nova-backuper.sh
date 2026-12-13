@@ -2,7 +2,7 @@
 
 # NovaBackuper - Interactive x-ui backup installer
 # Author: @power0matin
-# Version: v2.0.0
+# Version: v2.0.1
 
 set -Eeuo pipefail
 
@@ -11,7 +11,7 @@ set -Eeuo pipefail
 #######################################
 
 readonly PROJECT_NAME="NovaBackuper"
-readonly VERSION="v2.0.0"
+readonly VERSION="v2.0.1"
 readonly OWNER="@power0matin"
 
 readonly SCRIPT_SUFFIX="_backuper_script.sh"
@@ -216,7 +216,9 @@ install_dependencies() {
   esac
 
   # Minimal, actually-used dependencies
-  local packages=("zip" "curl" "$cron_pkg" "ca-certificates" "tzdata")
+  local python_pkg="python3"
+  [[ "$package_manager" == "pacman" ]] && python_pkg="python"
+  local packages=("zip" "curl" "$cron_pkg" "$python_pkg" "ca-certificates" "tzdata")
 
   log "Installing dependencies: ${packages[*]}..."
 
@@ -1425,7 +1427,7 @@ should_run_now() {
 
 acquire_lock() {
   if mkdir "$LOCK_DIR" 2>/dev/null; then
-    trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT
+    trap 'rm -rf -- "$LOCK_DIR" "${snapshot_dir:-}" 2>/dev/null || true' EXIT
     return 0
   fi
   log "Skip: another backup run is in progress."
@@ -1447,7 +1449,7 @@ CAPTION="$(cat <<EOF
 🕒 <b>Time:</b> $(TZ="${TIMEZONE}" date '+%Y-%m-%d %H:%M:%S %:z') (<code>${TIMEZONE}</code>)
 🖥 <b>Host:</b> <code>$(hostname)</code> [<code>${ip}</code>]
 📦 <b>Backup ID:</b> <code>${timestamp}_${REMARK}</code>
-📚 <b>Scope:</b> x-ui database (<code>x-ui.db</code> / <code>x-ui.db-wal</code> / <code>x-ui.db-shm</code>)
+📚 <b>Scope:</b> consistent SQLite snapshot (<code>x-ui.db</code>)
 EOF
 )"
 
@@ -1469,20 +1471,51 @@ if [ ! -f "${XUI_DB_DIR}/x-ui.db" ]; then
   exit 1
 fi
 
-db_files=()
-for f in "${XUI_DB_DIR}/x-ui.db" "${XUI_DB_DIR}/x-ui.db-wal" "${XUI_DB_DIR}/x-ui.db-shm"; do
-  if [ -f "$f" ]; then
-    db_files+=("$f")
-  fi
-done
-
-if [ "${#db_files[@]}" -eq 0 ]; then
-  log "No x-ui database files found in ${XUI_DB_DIR}. Aborting."
+# SQLite's online backup API reads the main database and committed WAL
+# frames as one consistent snapshot. Never archive independently copied WAL/SHM.
+if ! command -v python3 >/dev/null 2>&1; then
+  log "python3 is required for a consistent SQLite backup."
   exit 1
 fi
 
-log "Including files:"
-printf '  - %s\n' "${db_files[@]}"
+snapshot_dir="$(mktemp -d /root/.novabackuper-snapshot.XXXXXX)"
+chmod 700 "$snapshot_dir"
+snapshot_db="$snapshot_dir/x-ui.db"
+
+if ! python3 - "$XUI_DB_DIR/x-ui.db" "$snapshot_db" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+source_path, snapshot_path = sys.argv[1:3]
+source = None
+target = None
+try:
+    source_uri = Path(source_path).resolve().as_uri() + "?mode=ro"
+    source = sqlite3.connect(source_uri, uri=True, timeout=30)
+    target = sqlite3.connect(snapshot_path, timeout=30)
+    source.backup(target, pages=256, sleep=0.1)
+    target.commit()
+    check = target.execute("PRAGMA integrity_check").fetchone()
+    if not check or check[0] != "ok":
+        raise RuntimeError(f"SQLite integrity_check failed: {check!r}")
+except Exception as exc:
+    print(f"SQLite snapshot failed: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+finally:
+    if target is not None:
+        target.close()
+    if source is not None:
+        source.close()
+PY
+then
+  log "Failed to create a consistent SQLite snapshot. Aborting."
+  exit 1
+fi
+
+chmod 600 "$snapshot_db"
+db_files=("x-ui.db")
+log "Created and integrity-checked SQLite snapshot: $snapshot_db"
 
 # ---- Create archive (with optional encryption) ----
 if [[ "${ENCRYPT_ENABLED}" == "yes" ]]; then
@@ -1490,7 +1523,7 @@ if [[ "${ENCRYPT_ENABLED}" == "yes" ]]; then
     # 7z produces a single encrypted archive; split afterwards if needed
     local_archive="/root/${timestamp}_${REMARK}${TAG}enc.7z"
     log "Creating encrypted archive (7z): ${local_archive}"
-    if ! 7z a -mhe=on -mx=9 "-p${ENCRYPT_PASSWORD}" "$local_archive" "${db_files[@]}"; then
+    if ! (cd "$snapshot_dir" && 7z a -mhe=on -mx=9 "-p${ENCRYPT_PASSWORD}" "$local_archive" "${db_files[@]}"); then
       log "Failed to create encrypted 7z archive. Aborting."
       exit 1
     fi
@@ -1501,7 +1534,7 @@ if [[ "${ENCRYPT_ENABLED}" == "yes" ]]; then
     # zip -e fallback (password-protected zip)
     enc_zip="/root/${timestamp}_${REMARK}${TAG}enc.zip"
     log "Creating encrypted archive (zip): ${enc_zip}"
-    if ! zip -9 -e --password "${ENCRYPT_PASSWORD}" "$enc_zip" "${db_files[@]}"; then
+    if ! (cd "$snapshot_dir" && zip -9 -e --password "${ENCRYPT_PASSWORD}" "$enc_zip" "${db_files[@]}"); then
       log "Failed to create encrypted zip archive. Aborting."
       exit 1
     fi
@@ -1510,7 +1543,7 @@ if [[ "${ENCRYPT_ENABLED}" == "yes" ]]; then
 else
   # Plain zip with split support
   log "Creating backup archive: ${backup_name}"
-  if ! zip -9 -r -s "${SPLIT_SIZE}" "$backup_name" "${db_files[@]}"; then
+  if ! (cd "$snapshot_dir" && zip -9 -s "${SPLIT_SIZE}" "$backup_name" "${db_files[@]}"); then
     log "Failed to compress ${REMARK} files. Please check the server."
     exit 1
   fi

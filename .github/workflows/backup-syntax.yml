@@ -1,0 +1,27 @@
+name: Backup script syntax validation
+
+on:
+  pull_request:
+    paths:
+      - nova-backuper.sh
+      - '.github/workflows/backup-syntax.yml'
+
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate installer Bash syntax
+        run: bash -n nova-backuper.sh
+      - name: Extract generated backup script and validate its syntax
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          source = Path('nova-backuper.sh').read_text(encoding='utf-8')
+          marker = 'cat <<\'EOL\' > "$BACKUP_PATH"\n'
+          start = source.index(marker) + len(marker)
+          end = source.index('\nEOL\n', start)
+          Path('/tmp/generated-backup.sh').write_text(source[start:end] + '\n', encoding='utf-8')
+          PY
+          bash -n /tmp/generated-backup.sh
