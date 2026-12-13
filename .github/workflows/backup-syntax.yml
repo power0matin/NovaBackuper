@@ -19,7 +19,7 @@ jobs:
           from pathlib import Path
 
           source = Path('nova-backuper.sh').read_text(encoding='utf-8')
-          marker = 'cat > "$BACKUP_PATH" <<\'EOL\'\n'
+          marker = 'cat <<\'EOL\' > "$BACKUP_PATH"\n'
           start = source.index(marker) + len(marker)
           end = source.index('\nEOL\n', start)
           Path('/tmp/generated-backup.sh').write_text(source[start:end] + '\n', encoding='utf-8')
