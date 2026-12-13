@@ -1449,7 +1449,7 @@ CAPTION="$(cat <<EOF
 🕒 <b>Time:</b> $(TZ="${TIMEZONE}" date '+%Y-%m-%d %H:%M:%S %:z') (<code>${TIMEZONE}</code>)
 🖥 <b>Host:</b> <code>$(hostname)</code> [<code>${ip}</code>]
 📦 <b>Backup ID:</b> <code>${timestamp}_${REMARK}</code>
-📚 <b>Scope:</b> x-ui database (<code>x-ui.db</code> / <code>x-ui.db-wal</code> / <code>x-ui.db-shm</code>)
+📚 <b>Scope:</b> consistent SQLite snapshot (<code>x-ui.db</code>)
 EOF
 )"
 
