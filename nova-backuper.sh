@@ -2,7 +2,7 @@
 
 # NovaBackuper - Interactive x-ui backup installer
 # Author: @power0matin
-# Version: v2.0.0
+# Version: v2.0.1
 
 set -Eeuo pipefail
 
@@ -11,7 +11,7 @@ set -Eeuo pipefail
 #######################################
 
 readonly PROJECT_NAME="NovaBackuper"
-readonly VERSION="v2.0.0"
+readonly VERSION="v2.0.1"
 readonly OWNER="@power0matin"
 
 readonly SCRIPT_SUFFIX="_backuper_script.sh"
